@@ -127,6 +127,10 @@ $ curl https://registry.npmjs.org
 - Git worktree (validated — unsafe paths like `/` are rejected)
 - System temp directory (`os.tmpdir()`, `$TMPDIR` on macOS)
 
+**Filesystem (deny-write, always added)**:
+- The repository's `.git/hooks`, `.git/config`, each linked worktree's `config.worktree` and `commondir`, and each submodule's `hooks` and `config` under `.git/modules`. Git runs hooks and config outside the sandbox, so a planted hook or `core.fsmonitor` would escape it. In a linked worktree these live in the main repository's `.git`, outside the project directory.
+- A linked worktree's `.git` file, so it can't be repointed at a repository the command controls.
+
 **Network (allow-only)**:
 - `registry.npmjs.org`, `*.npmjs.org`
 - `registry.yarnpkg.com`
@@ -158,6 +162,8 @@ The `<project-name>` is the basename of the project directory (e.g., `my-app` fo
 
 If `XDG_CONFIG_HOME` is set, it is used instead of `~/.config`.
 
+If `OPENCODE_SANDBOX_CONFIG_PATH` is set but the file can't be read or parsed as a JSON object, the plugin fails closed (enforce mode, no writes, no network) rather than falling through to a project's own config, which the agent could have written.
+
 ### Example: Global config
 
 ```json
@@ -187,6 +193,21 @@ If `XDG_CONFIG_HOME` is set, it is used instead of `~/.config`.
 ### Variables in `allowWrite`
 
 Setting `allowWrite` replaces the defaults. To keep them, use `${directory}` (project directory), `${worktree}` (git worktree) and `${tmpdir}` (`os.tmpdir()`). An entry is dropped if its variable is empty or an unsafe path like `/`; use `${worktree:force}` to skip that check.
+
+### TLS termination and masked credentials
+
+`network.tlsTerminate`, `credentials` and `enableWeakerNetworkIsolation` are passed to the sandbox runtime as they are. For example, to let `glab` reach a GitLab host while the command only sees a stand-in for the token:
+
+```json
+{
+  "network": { "allowedDomains": ["gitlab.example.com"], "tlsTerminate": {} },
+  "credentials": {
+    "envVars": [{ "name": "GITLAB_TOKEN", "mode": "mask", "injectHosts": ["gitlab.example.com"] }]
+  }
+}
+```
+
+`tlsTerminate` needs Node, or Bun 1.4 or later.
 
 ### Path precedence
 

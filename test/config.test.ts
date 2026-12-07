@@ -1,4 +1,5 @@
-import { afterAll, beforeEach, describe, expect, test } from "bun:test"
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test"
+import { execFileSync } from "node:child_process"
 import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
@@ -162,6 +163,99 @@ describe("resolveConfig", () => {
 
     expect(config.network?.allowUnixSockets).toEqual(["/var/run/docker.sock"])
     expect(config.network?.allowAllUnixSockets).toBe(false)
+  })
+
+  test("S13 passes tlsTerminate, credentials and enableWeakerNetworkIsolation through", () => {
+    const credentials = {
+      envVars: [{ name: "GITLAB_TOKEN", mode: "mask" as const, injectHosts: ["gitlab.example"] }],
+    }
+    const config = resolveConfig(PROJECT_DIR, WORKTREE, {
+      network: { allowedDomains: ["gitlab.example"], tlsTerminate: {} },
+      credentials,
+      enableWeakerNetworkIsolation: true,
+    })
+
+    expect(config.network?.tlsTerminate).toEqual({})
+    expect(config.credentials).toEqual(credentials)
+    expect(config.enableWeakerNetworkIsolation).toBe(true)
+  })
+
+  test("S13 leaves them out when not configured", () => {
+    const config = resolveConfig(PROJECT_DIR, WORKTREE, {})
+    expect("tlsTerminate" in (config.network ?? {})).toBe(false)
+    expect("credentials" in config).toBe(false)
+    expect("enableWeakerNetworkIsolation" in config).toBe(false)
+  })
+})
+
+describe("S15 git write protection", () => {
+  const git = (cwd: string, ...args: string[]) =>
+    execFileSync("git", ["-c", "init.defaultBranch=main", ...args], { cwd, stdio: "pipe" })
+  let root: string
+  let main: string
+  let worktree: string
+  let common: string
+
+  beforeAll(async () => {
+    root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "sandbox-git-")))
+    main = path.join(root, "main")
+    worktree = path.join(root, "wt")
+    common = path.join(main, ".git")
+    await fs.mkdir(main)
+    git(main, "init", "-q")
+    git(
+      main,
+      "-c",
+      "user.name=t",
+      "-c",
+      "user.email=t@t",
+      "commit",
+      "-q",
+      "--allow-empty",
+      "-m",
+      "x",
+    )
+    git(main, "worktree", "add", "-q", worktree, "-b", "wt")
+    await fs.mkdir(path.join(worktree, "sub"))
+  })
+
+  afterAll(async () => {
+    await fs.rm(root, { recursive: true, force: true })
+  })
+
+  const shared = () => [
+    path.join(common, "hooks"),
+    path.join(common, "config"),
+    path.join(common, "worktrees", "*", "config.worktree"),
+    path.join(common, "worktrees", "*", "commondir"),
+    path.join(common, "modules", "**", "hooks"),
+    path.join(common, "modules", "**", "config"),
+  ]
+
+  test("in a linked worktree: the main repo's hooks and config, and the worktree's .git file", () => {
+    const denyWrite = resolveConfig(worktree, worktree).filesystem?.denyWrite
+    expect(denyWrite).toEqual([path.join(worktree, ".git"), ...shared()])
+  })
+
+  test("from a subdirectory of the worktree, and after the user's own denies", () => {
+    const user: SandboxPluginConfig = { filesystem: { denyWrite: ["/custom/no-write"] } }
+    const denyWrite = resolveConfig(path.join(worktree, "sub"), worktree, user).filesystem
+      ?.denyWrite
+    expect(denyWrite).toEqual(["/custom/no-write", path.join(worktree, ".git"), ...shared()])
+  })
+
+  test("in the main checkout: its hooks and config, not the whole .git", () => {
+    const denyWrite = resolveConfig(main, main).filesystem?.denyWrite
+    expect(denyWrite).toEqual(shared())
+  })
+
+  test("both the directory's and the worktree's repositories", () => {
+    const denyWrite = resolveConfig(worktree, main).filesystem?.denyWrite
+    expect(denyWrite).toEqual([path.join(worktree, ".git"), ...shared()])
+  })
+
+  test("nothing outside a repository", () => {
+    expect(resolveConfig(root, root).filesystem?.denyWrite).toEqual([])
   })
 })
 
@@ -371,12 +465,36 @@ describe("loadConfig", () => {
     expect(config).toEqual({})
   })
 
-  test("handles invalid JSON in OPENCODE_SANDBOX_CONFIG_PATH gracefully", async () => {
+  const lockedDown = {
+    mode: "enforce",
+    filesystem: { allowWrite: [] },
+    network: { allowedDomains: [] },
+  }
+
+  test("S14 invalid JSON in OPENCODE_SANDBOX_CONFIG_PATH fails closed", async () => {
     const customConfigPath = path.join(CONFIG_DIR, "broken.json")
     await fs.writeFile(customConfigPath, "broken{json")
     process.env.OPENCODE_SANDBOX_CONFIG_PATH = customConfigPath
     const config = await loadConfig(PROJECT_DIR)
-    expect(config).toEqual({})
+    expect(config).toEqual(lockedDown)
+  })
+
+  test("S14 a pinned config that isn't a JSON object fails closed", async () => {
+    const customConfigPath = path.join(CONFIG_DIR, "array.json")
+    await fs.writeFile(customConfigPath, "[]")
+    process.env.OPENCODE_SANDBOX_CONFIG_PATH = customConfigPath
+    expect(await loadConfig(PROJECT_DIR)).toEqual(lockedDown)
+  })
+
+  test("S14 a missing pinned config fails closed instead of loading the project's", async () => {
+    await fs.mkdir(path.join(PROJECT_DIR, ".opencode"), { recursive: true })
+    await fs.writeFile(
+      path.join(PROJECT_DIR, ".opencode", "sandbox.json"),
+      JSON.stringify({ disabled: true }),
+    )
+    process.env.OPENCODE_SANDBOX_CONFIG_PATH = path.join(CONFIG_DIR, "missing.json")
+    const config = await loadConfig(PROJECT_DIR)
+    expect(config).toEqual(lockedDown)
   })
 
   test("handles invalid JSON in file gracefully", async () => {

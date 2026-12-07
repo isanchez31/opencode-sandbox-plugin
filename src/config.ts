@@ -1,3 +1,4 @@
+import { readFileSync, statSync } from "node:fs"
 import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
@@ -18,7 +19,10 @@ export interface SandboxPluginConfig {
     allowUnixSockets?: string[]
     allowAllUnixSockets?: boolean
     allowLocalBinding?: boolean
+    tlsTerminate?: SandboxRuntimeConfig["network"]["tlsTerminate"]
   }
+  credentials?: SandboxRuntimeConfig["credentials"]
+  enableWeakerNetworkIsolation?: boolean
 }
 
 const DEFAULT_DENY_READ_DIRS = [
@@ -92,6 +96,39 @@ function expandWritePath(entry: string, vars: Record<string, string>): string | 
   return dropped ? null : expanded
 }
 
+// Git runs hooks and config on the host. A sandboxed command must not plant them in the
+// repository's (shared) .git, nor repoint a linked worktree's .git file elsewhere.
+function gitWriteDenies(start: string): string[] {
+  if (!start) return []
+  for (let dir = path.resolve(start); ; dir = path.dirname(dir)) {
+    const dotGit = path.join(dir, ".git")
+    const stat = statSync(dotGit, { throwIfNoEntry: false })
+    if (stat?.isDirectory()) return repositoryDenies(dotGit)
+    if (stat?.isFile()) {
+      const gitdir = /^gitdir:\s*(.+)$/m.exec(readFileSync(dotGit, "utf8"))?.[1]?.trim()
+      if (!gitdir) return [dotGit]
+      const linked = path.resolve(dir, gitdir)
+      let common = linked
+      try {
+        common = path.resolve(linked, readFileSync(path.join(linked, "commondir"), "utf8").trim())
+      } catch {}
+      return [dotGit, ...repositoryDenies(common)]
+    }
+    if (path.dirname(dir) === dir) return []
+  }
+}
+
+function repositoryDenies(common: string): string[] {
+  return [
+    path.join(common, "hooks"),
+    path.join(common, "config"),
+    path.join(common, "worktrees", "*", "config.worktree"),
+    path.join(common, "worktrees", "*", "commondir"),
+    path.join(common, "modules", "**", "hooks"),
+    path.join(common, "modules", "**", "config"),
+  ]
+}
+
 export function resolveConfig(
   projectDir: string,
   worktree: string,
@@ -119,7 +156,13 @@ export function resolveConfig(
         user?.filesystem?.denyRead ?? DEFAULT_DENY_READ_DIRS.map((p) => path.join(homeDir, p)),
       allowRead: user?.filesystem?.allowRead ?? [],
       allowWrite: writePaths,
-      denyWrite: user?.filesystem?.denyWrite ?? [],
+      denyWrite: [
+        ...new Set([
+          ...(user?.filesystem?.denyWrite ?? []),
+          ...gitWriteDenies(projectDir),
+          ...gitWriteDenies(worktree),
+        ]),
+      ],
     },
     network: {
       allowedDomains: user?.network?.allowedDomains ?? DEFAULT_ALLOWED_DOMAINS,
@@ -127,7 +170,12 @@ export function resolveConfig(
       allowUnixSockets: user?.network?.allowUnixSockets,
       allowAllUnixSockets: user?.network?.allowAllUnixSockets,
       allowLocalBinding: user?.network?.allowLocalBinding ?? false,
+      ...(user?.network?.tlsTerminate && { tlsTerminate: user.network.tlsTerminate }),
     },
+    ...(user?.credentials && { credentials: user.credentials }),
+    ...(user?.enableWeakerNetworkIsolation !== undefined && {
+      enableWeakerNetworkIsolation: user.enableWeakerNetworkIsolation,
+    }),
   }
 }
 
@@ -144,7 +192,8 @@ export function getOpenCodeConfigDir(): string {
 async function tryLoadJsonFile(filePath: string): Promise<SandboxPluginConfig | null> {
   try {
     const content = await fs.readFile(filePath, "utf-8")
-    return JSON.parse(content) as SandboxPluginConfig
+    const parsed = JSON.parse(content)
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null
   } catch {
     return null
   }
@@ -164,9 +213,11 @@ export async function loadConfig(projectDir: string): Promise<SandboxPluginConfi
   if (envConfigPath) {
     const customConfig = await tryLoadJsonFile(envConfigPath)
     if (customConfig) return customConfig
+    // A pinned config must not fall through to a project's own, looser one.
     console.warn(
-      `[opencode-sandbox] Failed to load config from OPENCODE_SANDBOX_CONFIG_PATH: ${envConfigPath}`,
+      `[opencode-sandbox] Failed to load config from OPENCODE_SANDBOX_CONFIG_PATH: ${envConfigPath}; no writes, no network`,
     )
+    return { mode: "enforce", filesystem: { allowWrite: [] }, network: { allowedDomains: [] } }
   }
 
   const standardProjectConfig = await tryLoadJsonFile(

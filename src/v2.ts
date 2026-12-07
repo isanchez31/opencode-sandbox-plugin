@@ -84,7 +84,9 @@ const plugin: Plugin.Plugin & { server: typeof SandboxPlugin } = {
     const resolvePath = (p: string) =>
       p.startsWith("~") || path.isAbsolute(p) ? p : path.resolve(ctx.location.directory, p)
     for (const key of ["denyRead", "allowRead", "allowWrite", "denyWrite"] as const) {
-      config.filesystem[key] = config.filesystem[key]?.map(resolvePath) ?? []
+      // Entries come from SandboxPluginConfig, so they are strings.
+      config.filesystem[key] =
+        (config.filesystem[key] as string[] | undefined)?.map(resolvePath) ?? []
     }
 
     const directory = await mkdtemp(path.join(os.tmpdir(), "opencode-sandbox-"))

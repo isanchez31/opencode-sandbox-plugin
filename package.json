@@ -59,7 +59,7 @@
     "registry": "https://registry.npmjs.org/"
   },
   "dependencies": {
-    "@anthropic-ai/sandbox-runtime": "^0.0.76"
+    "@anthropic-ai/sandbox-runtime": "^0.0.83"
   },
   "peerDependencies": {
     "@opencode-ai/plugin": ">=1.0.0",
