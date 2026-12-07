@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.1](https://github.com/isanchez31/opencode-sandbox-plugin/compare/v0.7.0...v0.7.1) (2026-12-07)
+
+
+### Fixed
+
+* pass TLS termination and credentials through, protect git metadata, fail closed on an unreadable pinned config ([d5432ea](https://github.com/isanchez31/opencode-sandbox-plugin/commit/d5432ea7300ff557f55d8059a535bba2380dc69b))
+* pass TLS termination and credentials through, protect git metadata, fail closed on an unreadable pinned config ([5cc0b83](https://github.com/isanchez31/opencode-sandbox-plugin/commit/5cc0b83a99c7106e6d4989eb1c9db5f768f8a789))
+
 ## [0.7.0](https://github.com/isanchez31/opencode-sandbox-plugin/compare/v0.6.0...v0.7.0) (2026-11-21)
 
 
